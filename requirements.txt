@@ -1,0 +1,10 @@
+# Dashboard
+streamlit
+# Data cleaning and analysis
+pandas
+# Numerical operations
+numpy
+# Creating graphs
+matplotlib
+# Reading Excel .xls files
+xlrd
