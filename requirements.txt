@@ -1,5 +1,5 @@
 # Dashboard
-streamlit
+streamlit>=1.46
 # Data cleaning and analysis
 pandas
 # Numerical operations
@@ -7,4 +7,6 @@ numpy
 # Creating graphs
 matplotlib
 # Reading Excel .xls files
-xlrd
+xlrd>=2.0.2
+# Price charts in the dashboard
+altair

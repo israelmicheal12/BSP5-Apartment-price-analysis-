@@ -102,7 +102,9 @@ comparison["change_percent"] = (
 # STEP 5: DISPLAY THE LARGEST INCREASES
 
 
-largest_increases = comparison.sort_values(
+# Only include communes where the price went up.
+increases = comparison[comparison["change_percent"] > 0]
+largest_increases = increases.sort_values(
     by="change_percent",
     ascending=False
 ).head(10)
@@ -124,7 +126,10 @@ print(
 # STEP 6: DISPLAY THE LARGEST DECREASES
 
 
-largest_decreases = comparison.sort_values(
+# Only include communes where the price went down.
+# If four prices fell, the list should have four rows.
+decreases = comparison[comparison["change_percent"] < 0]
+largest_decreases = decreases.sort_values(
     by="change_percent",
     ascending=True
 ).head(10)

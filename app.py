@@ -1,15 +1,77 @@
+#imort libraries
+# Use the same Python installation for IDLE and the dashboard.
+import sys
+from importlib.util import find_spec
 
-# imort libraries
-# Pandas is used to read, filter, and analyze data.
+if __name__ == "__main__":
+    packages = ["streamlit", "pandas", "altair"]
+    missing = [name for name in packages if find_spec(name) is None]
+    if missing:
+        print("Install the missing libraries in Terminal, then open the app again.")
+        print(f'"{sys.executable}" -m pip install "streamlit>=1.46" pandas altair xlrd')
+        raise SystemExit(1)
+
+
+# pandas is used to read, filter, and analyze data.
 import pandas as pd
 
-# Streamlit is used to create the interactive dashboard.
+# streamlit is used to create the interactive dashboard.
 import streamlit as st
 
-# Path helps to locate files inside the project folder.
+# path helps to locate files inside the project folder.
 from pathlib import Path
 
-# configure the dashboard
+# BytesIO lets Pandas read a file from memory.
+from io import BytesIO
+
+# Altair keeps the bars in the same order as the price rankings.
+import altair as alt
+
+# If we run this file in IDLE or with python3, start Streamlit first.
+# When Streamlit runs the file again, the dashboard opens only once.
+if __name__ == "__main__" and not st.runtime.exists():
+    import time
+    import webbrowser
+    from threading import Thread
+    from urllib.request import urlopen
+    from streamlit.web import cli
+
+    def open_dashboard():
+        # Streamlit chooses the next port if the usual one is busy.
+        for attempt in range(150):
+            time.sleep(0.1)
+            if not st.runtime.exists():
+                continue
+
+            port = st.get_option("server.port")
+            address = f"http://127.0.0.1:{port}"
+
+            # Wait until the server is ready before opening the browser.
+            try:
+                with urlopen(address + "/_stcore/health", timeout=1) as response:
+                    if response.read(10).strip() == b"ok":
+                        webbrowser.open(address)
+                        return
+            except OSError:
+                continue
+
+        print("Open the local address shown above in your browser.")
+
+    # Start on this computer without the first time email question.
+    # We open the browser ourselves once the dashboard is ready.
+    options = [
+        "--server.address=127.0.0.1",
+        "--server.headless=true",
+        "--browser.gatherUsageStats=false"
+    ]
+    if not any(arg.startswith("--server.headless") for arg in sys.argv[1:]):
+        Thread(target=open_dashboard, daemon=True).start()
+
+    sys.argv = ["streamlit", "run", str(Path(__file__).resolve()), *options, *sys.argv[1:]]
+    cli.main()
+
+
+# Configure the dashboard
 
 # Configure the browser tab and dashboard layout.
 # This must be the first Streamlit command.
@@ -27,14 +89,14 @@ st.write(
     "across Luxembourg's communes from 2020 to 2025."
 )
 
-#Locate and load the dataset
+# Locate and load the dataset
 
 # __file__ refers to the current Python file (app.py).
 # .resolve() gets its absolute path.
 # .parent gives the folder containing app.py.
 project_folder = Path(__file__).resolve().parent
 
-# Construct the path to our cleaned dataset.
+# Construct the path to the cleaned dataset.
 csv_file = (
     project_folder
     / "Datasets"
@@ -42,33 +104,71 @@ csv_file = (
     / "apartments_2020_2025.csv"
 )
 
-# Construct the path to our price comparison dataset.
-changes_file = (
-    project_folder
-    / "Datasets"
-    / "processed"
-    / "price_changes_2020_2025.csv"
-)
-
+# We calculate price changes from this file using the selected years.
+# The separate price_changes_2020_2025.csv file only covers one period.
 
 # @st.cache_data stores the loaded data temporarily.
-# This prevents Streamlit from reading the same CSV file
-# every time the user changes a dashboard filter.
+# A new version of the file will be read when its contents change.
 @st.cache_data
-def load_data(file_path):
+def load_data(file_contents):
 
-    # Read the CSV file and return a Pandas DataFrame.
-    return pd.read_csv(file_path)
+    # An asterisk or an empty price cell means the price was not published.
+    data = pd.read_csv(BytesIO(file_contents), na_values=["*"])
+
+    # Check that we opened the correct CSV file.
+    columns = [
+        "year", "commune", "existing_sales", "existing_price_m2",
+        "vefa_sales", "vefa_price_m2"
+    ]
+    missing = [column for column in columns if column not in data]
+    if missing:
+        raise ValueError("Missing columns: " + ", ".join(missing))
+
+    data["commune"] = data["commune"].astype("string").str.strip()
+    if data.empty or data["commune"].fillna("").eq("").any():
+        raise ValueError("Check the commune names in the CSV file.")
+
+    # Each commune should appear only once in the same year.
+    if not data["year"].isin(range(2020, 2026)).all():
+        raise ValueError("The years should be between 2020 and 2025.")
+    data["year"] = data["year"].astype(int)
+    if data.duplicated(["year", "commune"]).any():
+        raise ValueError("A commune appears twice in the same year.")
+
+    # A sales count can be zero. A published price must be positive.
+    for category in ["existing", "vefa"]:
+        sales = category + "_sales"
+        price = category + "_price_m2"
+        counts = pd.to_numeric(data[sales])
+        if counts.isna().any() or (counts < 0).any() or (counts % 1 != 0).any():
+            raise ValueError(f"Check the transaction counts in {sales}.")
+        data[sales] = counts.astype(int)
+        data[price] = pd.to_numeric(data[price])
+        prices = data[price].dropna()
+        if (prices <= 0).any() or (prices == float("inf")).any():
+            raise ValueError(f"Check the prices in {price}.")
+
+    return data
 
 
 # Load the main apartment dataset.
-df = load_data(csv_file)
+try:
+    if csv_file.is_file():
+        df = load_data(csv_file.read_bytes())
+    else:
+        # This also allows the dashboard to work if app.py was moved.
+        st.info("Choose apartments_2020_2025.csv from Datasets/processed.")
+        uploaded_file = st.file_uploader("Open the cleaned apartment data", type="csv")
+        if uploaded_file is None:
+            st.stop()
+        df = load_data(uploaded_file.getvalue())
 
-# Load the 2020–2025 price comparison dataset.
-changes_df = load_data(changes_file)
+except (OSError, ValueError, OverflowError) as error:
+    st.error(f"Could not read the cleaned apartment data. {error}")
+    st.info("Run python3 src/clean_data.py in the project folder to create the CSV file.")
+    st.stop()
 
-#Create sidebar filters 
-
+# Create sidebar filters
 
 st.sidebar.header("Dashboard Filters")
 
@@ -81,7 +181,8 @@ available_years = sorted(
 # Create a dropdown menu for selecting a year.
 selected_year = st.sidebar.selectbox(
     "Select a year",
-    options=available_years
+    options=available_years,
+    key="year"
 )
 
 # Create radio buttons for selecting apartment type.
@@ -109,6 +210,8 @@ else:
     sales_column = "vefa_sales"
 
 # Filter the data by year
+# Keep the selected apartment type visible when the sidebar is closed.
+st.caption(f"Selected category: {apartment_type}")
 
 # Keep only records belonging to the selected year.
 year_data = df[
@@ -164,7 +267,7 @@ with col3:
 
     if pd.notna(average_price):
 
-        average_price_text = f"€{average_price:,.0f}/m²"
+        average_price_text = f"€{average_price:,.2f}/m²"
 
     else:
 
@@ -183,12 +286,54 @@ st.caption(
 )
 
 
-#Most expensice communes
+# The workbook gives a separate national average below the commune rows.
+# The dashboard can still run with just the cleaned CSV.
+@st.cache_data
+def read_national_price(workbook, category):
+    sheet = pd.read_excel(BytesIO(workbook), header=None, engine="xlrd")
+    national_row = sheet[sheet[1] == "Moyenne nationale"]
+
+    # Column D is for existing apartments and column G is for VEFA.
+    column = 3 if category == "existing_price_m2" else 6
+    return float(national_row.iloc[0, column])
 
 
-st.subheader(
-    f"10 Most Expensive Communes — {selected_year}"
-)
+workbook_file = project_folder / "Datasets" / "raw" / f"{selected_year}.xls"
+if csv_file.is_file() and workbook_file.is_file():
+    try:
+        national_price = read_national_price(workbook_file.read_bytes(), price_column)
+        if 0 < national_price < float("inf"):
+            st.caption(
+                f"National average in the original workbook for {selected_year} "
+                f"({apartment_type}): €{national_price:,.2f}/m²."
+            )
+    except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
+        st.caption("The national average could not be read from the Excel file.")
+
+
+# Display the prices in the same order as the ranking.
+# Otherwise the chart may sort commune names alphabetically.
+def show_ranking(data, column, label, maximum=None):
+
+    # Use the same price scale for the two price charts.
+    scale = alt.Scale(zero=True)
+    if maximum is not None:
+        scale = alt.Scale(domain=[0, float(maximum)])
+
+    chart = alt.Chart(data).mark_bar().encode(
+        x=alt.X("commune:N", sort=data["commune"].tolist(), title=None,
+                axis=alt.Axis(labelAngle=-35)),
+        y=alt.Y(column + ":Q", title=label, scale=scale),
+        tooltip=[
+            alt.Tooltip("commune:N", title="Commune"),
+            alt.Tooltip(column + ":Q", title=label, format=",.2f")
+        ]
+    ).properties(height=285)
+
+    st.altair_chart(chart)
+
+
+# Most expensive communes
 
 # nlargest(10, column) selects the 10 highest values.
 top_10 = price_data.nlargest(
@@ -196,37 +341,48 @@ top_10 = price_data.nlargest(
     price_column
 )
 
-# Set commune names as chart labels.
-top_10_chart = top_10.set_index("commune")
+# Some years have fewer than ten published VEFA prices.
+if top_10.empty:
+    st.info("No prices were published for this selection.")
 
-# Display the price chart.
-st.bar_chart(
-    top_10_chart[price_column],
-    y_label="Price (€/m²)"
-)
+else:
+    st.subheader(
+        f"{len(top_10)} Most Expensive Communes — {selected_year}"
+    )
 
+    highest_price = price_data[price_column].max()
+    show_ranking(top_10, price_column, "Price (€/m²)", highest_price)
 
 
 # Least expensive communes
 
+# If there are ten or fewer prices, the first chart already shows them all.
+if len(price_data) > 10:
 
-st.subheader(
-    f"10 Least Expensive Communes — {selected_year}"
-)
+    st.subheader(
+        f"10 Least Expensive Communes — {selected_year}"
+    )
 
-# nsmallest() selects the 10 lowest values.
-bottom_10 = price_data.nsmallest(
-    10,
-    price_column
-)
+    # nsmallest() selects the 10 lowest values.
+    bottom_10 = price_data.nsmallest(
+        10,
+        price_column
+    )
 
-bottom_10_chart = bottom_10.set_index("commune")
+    show_ranking(bottom_10, price_column, "Price (€/m²)", highest_price)
 
-st.bar_chart(
-    bottom_10_chart[price_column],
-    y_label="Price (€/m²)"
-)
 
+# Allow the user to download the records shown in each table.
+def download_csv(table, name):
+
+    # Keep the original values and the accents in commune names.
+    st.download_button(
+        "Download CSV",
+        data=table.to_csv(index=False).encode("utf-8-sig"),
+        file_name=name + ".csv",
+        mime="text/csv",
+        key=name
+    )
 
 
 # Historical price trends
@@ -279,15 +435,61 @@ if selected_communes:
         values=price_column
     )
 
-    # Sort years chronologically.
-    trend_table = trend_table.sort_index()
+    # Sort the years and keep a gap when a price is missing.
+    trend_table = trend_table.reindex(range(2020, 2026))
 
-    # Display the line chart.
-    st.line_chart(
-        trend_table,
-        x_label="Year",
-        y_label="Price (€/m²)"
-    )
+    if trend_table.isna().all().all():
+        st.info("No prices were published for this selection. The sales are shown below.")
+
+    else:
+        # Put each commune and year on a separate row for the chart.
+        chart_data = trend_table.reset_index().melt(
+            id_vars="year",
+            var_name="commune",
+            value_name="price"
+        )
+
+        # A missing year starts a new line segment.
+        # This prevents the chart from drawing a line across a missing price.
+        chart_data["segment"] = (
+            chart_data["price"].isna()
+            .groupby(chart_data["commune"]).cumsum()
+        )
+
+        chart = alt.Chart(chart_data.dropna(subset=["price"])).mark_line(
+            point=True
+        ).encode(
+            x=alt.X("year:O", title="Year", axis=alt.Axis(labelAngle=0),
+                    scale=alt.Scale(domain=list(range(2020, 2026)))),
+            # Leave enough space on the left for prices like 12,000.
+            y=alt.Y(
+                "price:Q",
+                title="Price (€/m²)",
+                scale=alt.Scale(zero=False),
+                axis=alt.Axis(format=",.0f", minExtent=60, labelPadding=6, tickCount=6)
+            ),
+            color=alt.Color("commune:N", title=None, legend=alt.Legend(orient="bottom")),
+            detail="segment:N",
+            tooltip=["commune:N", "year:O", alt.Tooltip("price:Q", title="€/m²", format=",.3f")]
+        ).properties(
+            height=380,
+            padding=alt.Padding(left=20, right=10, top=10, bottom=5),
+            autosize=alt.AutoSizeParams(type="fit", contains="padding", resize=True)
+        )
+
+        st.altair_chart(chart)
+        st.caption("A gap means that no price was available for that year.")
+
+    # Keep the sales count when the price is missing.
+    history_table = trend_data[
+        ["year", "commune", price_column, sales_column]
+    ].copy()
+    history_table.columns = ["Year", "Commune", "Price (€/m²)", "Transactions"]
+
+    with st.expander("View prices and sales for the selected communes"):
+        st.dataframe(history_table, hide_index=True)
+        download_csv(history_table, price_column + "_history")
+
 
 else:
 
@@ -296,143 +498,190 @@ else:
     )
 
 
-
-# Price change analysis 2020 – 2025
-
+# Price change analysis
 
 st.divider()
 
-st.subheader("Price Change Analysis (2020–2025)")
+st.subheader("Price Change Analysis")
 
-st.write(
-    "Compare the percentage change in existing-apartment "
-    "prices between 2020 and 2025."
+# The year selected in the sidebar is the last year.
+earlier_years = sorted(
+    year for year in available_years if year < selected_year
 )
 
-# The price_changes_2020_2025.csv file was created
-# earlier by our src/price_changes.py script.
-#
-# It contains:
-# commune, price_2020, price_2025, change_percent
+if not earlier_years:
 
-# Remove records where percentage change is missing.
-valid_changes = changes_df.dropna(
-    subset=["change_percent"]
-).copy()
-
-# Sort by percentage change, largest first.
-valid_changes = valid_changes.sort_values(
-    by="change_percent",
-    ascending=False
-)
-
-# Show how many communes can be compared.
-st.metric(
-    label="Communes with Comparable Prices",
-    value=len(valid_changes)
-)
-
-# Allow the user to choose how many communes to display.
-number_of_communes = st.slider(
-    "Number of communes to display",
-    min_value=5,
-    max_value=min(30, len(valid_changes)),
-    value=10
-)
-
-
-# Largest price increases  
-
-st.write("### Largest Price Increases")
-
-# Keep only communes with positive percentage changes.
-increases = valid_changes[
-    valid_changes["change_percent"] > 0
-]
-
-# Select the communes with the largest increases.
-largest_increases = increases.head(
-    number_of_communes
-)
-
-if not largest_increases.empty:
-
-    st.bar_chart(
-        largest_increases.set_index("commune")[
-            "change_percent"
-        ],
-        y_label="Price Change (%)"
-    )
+    st.info("Select a later year in the sidebar to compare two years.")
 
 else:
 
-    st.info("No price increases are available.")
+    # Reset the starting year if the user chooses an earlier end year.
+    if st.session_state.get("start_year") not in earlier_years:
+        st.session_state["start_year"] = earlier_years[0]
 
-
-
-# largest price decreases 
-
-
-st.write("### Largest Price Decreases")
-
-# Keep only communes with negative percentage changes.
-decreases = valid_changes[
-    valid_changes["change_percent"] < 0
-]
-
-# Sort from the largest decrease to the smallest decrease.
-decreases = decreases.sort_values(
-    by="change_percent",
-    ascending=True
-)
-
-# Select the communes with the largest decreases.
-largest_decreases = decreases.head(
-    number_of_communes
-)
-
-if not largest_decreases.empty:
-
-    st.bar_chart(
-        largest_decreases.set_index("commune")[
-            "change_percent"
-        ],
-        y_label="Price Change (%)"
+    start_year = st.selectbox(
+        "Select the starting year",
+        options=earlier_years,
+        key="start_year"
     )
 
-else:
+    st.write(f"{apartment_type} from {start_year} to {selected_year}")
 
-    st.info("No price decreases are available.")
+    # Keep the same apartment type for both years.
+    columns = ["commune", price_column, sales_column]
+    start_data = df[df["year"] == start_year][columns]
+    end_data = year_data[columns]
+
+    # Match the communes by name, as in src/price_changes.py.
+    changes_df = pd.merge(
+        start_data,
+        end_data,
+        on="commune",
+        how="inner",
+        validate="one_to_one",
+        suffixes=("_start", "_end")
+    )
+
+    # Give the price and sales columns a shorter name for each year.
+    changes_df = changes_df.rename(columns={
+        price_column + "_start": "start_price",
+        price_column + "_end": "end_price",
+        sales_column + "_start": "start_sales",
+        sales_column + "_end": "end_sales"
+    })
+
+    # Only compare communes with a price in both years.
+    valid_changes = changes_df.dropna(
+        subset=["start_price", "end_price"]
+    ).copy()
+
+    # Divide the price difference by the starting price.
+    valid_changes["change_eur_m2"] = (
+        valid_changes["end_price"] - valid_changes["start_price"]
+    )
+    valid_changes["change_percent"] = (
+        valid_changes["change_eur_m2"] / valid_changes["start_price"]
+    ) * 100
+
+    # Sort by percentage change, largest first.
+    valid_changes = valid_changes.sort_values(
+        by="change_percent",
+        ascending=False
+    )
+
+    # Show how many communes can be compared.
+    st.metric(
+        label="Communes with Comparable Prices",
+        value=len(valid_changes)
+    )
+
+    # Check the sign before selecting the largest changes.
+    increases = valid_changes[
+        valid_changes["change_percent"] > 0
+    ]
+    decreases = valid_changes[
+        valid_changes["change_percent"] < 0
+    ]
+    unchanged = len(valid_changes) - len(increases) - len(decreases)
+
+    st.write(
+        f"{len(increases)} increases, {len(decreases)} decreases, "
+        f"{unchanged} unchanged."
+    )
+
+    # Some years have only a few VEFA prices.
+    # A slider needs at least two different choices.
+    maximum = min(30, max(len(increases), len(decreases)))
+    number_of_communes = 1
+
+    if maximum > 1:
+        number_of_communes = st.slider(
+            "Maximum number of communes per chart",
+            min_value=1,
+            max_value=maximum,
+            value=min(10, maximum)
+        )
+
+    if valid_changes.empty:
+        st.info("No commune has a published price in both years.")
+
+    else:
+
+        # Largest price increases
+
+        st.write("### Largest Price Increases")
+
+        # Select the communes with the largest increases.
+        largest_increases = increases.head(
+            number_of_communes
+        )
+
+        if not largest_increases.empty:
+
+            show_ranking(largest_increases, "change_percent", "Price Change (%)")
+
+        else:
+
+            st.info("No price increases are available.")
 
 
+        # Largest price decreases
 
-#complet price comparision table  
-st.write("### Complete Price Comparison")
+        st.write("### Largest Price Decreases")
 
-# Rename the columns to make the table easier to understand.
-comparison_table = valid_changes.rename(
-    columns={
-        "commune": "Commune",
-        "price_2020": "Price 2020 (€/m²)",
-        "price_2025": "Price 2025 (€/m²)",
-        "change_percent": "Price Change (%)"
-    }
-)
+        # Sort from the largest decrease to the smallest decrease.
+        decreases = decreases.sort_values(
+            by="change_percent",
+            ascending=True
+        )
 
-# Display the full comparison table.
-st.dataframe(
-    comparison_table,
-    use_container_width=True,
-    hide_index=True
-)
+        # Select the communes with the largest decreases.
+        largest_decreases = decreases.head(
+            number_of_communes
+        )
 
-st.caption(
-    "This comparison uses existing-apartment prices only. "
-    "A commune is included only when its price is published "
-    "in both 2020 and 2025. Price changes are based on "
-    "annual observed sales, not the repeated sale of "
-    "identical apartments."
-)
+        if not largest_decreases.empty:
+
+            show_ranking(largest_decreases, "change_percent", "Price Change (%)")
+
+        else:
+
+            st.info("No price decreases are available.")
+
+
+        # Complete price comparison table
+
+        st.write("### Complete Price Comparison")
+
+        # Rename the columns to make the table easier to understand.
+        comparison_table = valid_changes.rename(
+            columns={
+                "commune": "Commune",
+                "start_price": f"Price {start_year} (€/m²)",
+                "start_sales": f"Sales {start_year}",
+                "end_price": f"Price {selected_year} (€/m²)",
+                "end_sales": f"Sales {selected_year}",
+                "change_eur_m2": "Change (€/m²)",
+                "change_percent": "Price Change (%)"
+            }
+        )
+
+        # Display the full comparison table.
+        st.dataframe(
+            comparison_table,
+            hide_index=True,
+            column_config={
+                "Price Change (%)": st.column_config.NumberColumn(format="%.2f")
+            }
+        )
+
+        download_csv(comparison_table, f"{price_column}_{start_year}_{selected_year}")
+
+        st.caption(
+            "Each change compares two annual averages for the same commune. "
+            "Different apartments may have been sold in the two years."
+        )
+
 
 # Commune data table 
 
@@ -461,12 +710,81 @@ display_data = display_data.rename(
 # Display the data table.
 st.dataframe(
     display_data,
-    use_container_width=True,
     hide_index=True
 )
 
 
-# Dataset information 
+download_csv(display_data, f"{price_column}_communes_{selected_year}")
+
+
+# Compare existing and VEFA apartments
+
+st.divider()
+st.subheader(f"Existing and VEFA Apartments — {selected_year}")
+
+# Use the same communes for both averages so the comparison is fairer.
+paired = year_data.dropna(
+    subset=["existing_price_m2", "vefa_price_m2"]
+).copy()
+
+if paired.empty:
+    st.info("No commune has both prices for this year.")
+
+else:
+    # A positive difference means that the VEFA price was higher.
+    paired["difference"] = paired["vefa_price_m2"] - paired["existing_price_m2"]
+    higher = int((paired["difference"] > 0).sum())
+
+    st.write(
+        f"{len(paired)} communes have both prices. "
+        f"The VEFA price was higher in {higher} of them."
+    )
+
+    left, middle, right = st.columns(3)
+    left.metric("Existing mean", f"€{paired['existing_price_m2'].mean():,.2f}/m²")
+    middle.metric("VEFA mean", f"€{paired['vefa_price_m2'].mean():,.2f}/m²")
+    right.metric("Mean difference", f"€{paired['difference'].mean():,.2f}/m²")
+
+    st.caption(
+        "The difference is the VEFA price minus the existing price. "
+        "These averages only include communes with both prices."
+    )
+
+    paired_table = paired[[
+        "commune", "existing_price_m2", "vefa_price_m2", "difference",
+        "existing_sales", "vefa_sales"
+    ]].copy()
+
+    paired_table.columns = [
+        "Commune", "Existing (€/m²)", "VEFA (€/m²)", "Difference (€/m²)",
+        "Existing sales", "VEFA sales"
+    ]
+    st.dataframe(paired_table, hide_index=True)
+    download_csv(paired_table, f"existing_and_vefa_{selected_year}")
+
+
+# Compare transactions by year
+
+st.divider()
+st.subheader("Apartment Transactions (2020–2025)")
+
+# Group the complete dataset by year. Keep sales even if a price is missing.
+transactions = df.groupby("year")[["existing_sales", "vefa_sales"]].sum()
+transactions.columns = ["Existing", "VEFA"]
+transactions["Total"] = transactions["Existing"] + transactions["VEFA"]
+
+# Show separate bars for the two apartment types.
+sales_chart = transactions[["Existing", "VEFA"]].copy()
+sales_chart.index = sales_chart.index.astype(str)
+st.bar_chart(sales_chart, stack=False, x_label="Year", y_label="Transactions")
+
+st.caption("Both apartment types are shown for every year, regardless of the sidebar selection.")
+sales_table = transactions.rename_axis("Year").reset_index()
+st.dataframe(sales_table, hide_index=True)
+download_csv(sales_table, "apartment_transactions")
+
+
+# Dataset information
 
 
 st.divider()
@@ -485,10 +803,14 @@ st.write(
 )
 
 st.info(
-    "Some prices are missing because they were not "
-    "published in the original dataset. Missing values "
-    "are excluded from price rankings and comparisons, "
-    "rather than treated as zero."
+    "A price is only published when a commune has at least ten qualifying "
+    "sales in that category. All sales count towards the total. Missing values "
+    "are excluded from price rankings and comparisons."
+)
+
+st.markdown(
+    "[View the original Excel files on Luxembourg’s open data portal]"
+    "(https://data.public.lu/en/datasets/prix-de-vente-des-appartements-par-commune/)"
 )
 
 st.caption(

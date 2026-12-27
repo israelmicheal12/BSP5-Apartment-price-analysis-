@@ -18,7 +18,6 @@ The cleaned dataset contains 606 commune-year records and 10 columns. The 2020 t
 ## Project files
 
 - `app.py` - main Streamlit dashboard
-- `run_app.py` - another way to start the dashboard
 - `src/clean_data.py` - reads and cleans the original Excel files
 - `src/analyze_data.py` - compares prices and sales
 - `src/price_changes.py` - calculates changes from 2020 to 2025
@@ -30,25 +29,32 @@ The cleaned dataset contains 606 commune-year records and 10 columns. The 2020 t
 
 ## How to run the dashboard
 
-Install the Python packages:
+Open Terminal in the folder containing `app.py` and install the Python packages.
 
 ```bash
 python3 -m pip install -r requirements.txt
 ```
 
-Then run:
+You can now start the dashboard directly.
 
 ```bash
-python3 -m streamlit run app.py
+python3 app.py
 ```
 
-The dashboard should open in your browser. You can also visit `http://localhost:8501`.
+The dashboard should open in your browser. Keep Terminal open while using it. Press Control+C to stop it.
+
+You can also open `app.py` in IDLE and press F5. The original command `python3 -m streamlit run app.py` still works.
 
 ## Data source
 
 Luxembourg open data portal: [Apartment sale prices by commune](https://data.public.lu/en/datasets/prix-de-vente-des-appartements-par-commune/).
 
-The dashboard uses published commune-level statistics. The mean shown in the dashboard is an unweighted average of communes with published prices, not an official national apartment price.
+The dashboard uses published commune-level statistics. The mean shown in the dashboard gives each commune with a published price the same weight. I also added the national average from the original Excel file so that you can see both figures.
 
-## Work in progress
+## What I added to the dashboard
 
+In the first version, I calculated the percentage change for existing apartments from 2020 to 2025. I updated the dashboard so I can choose any two years in that period. I can also check the price change for apartments sold before completion (VEFA).
+
+For example, the average price per square metre for existing apartments in Wiltz went up by 27.63% from 2020 to 2025. When I change the starting year to 2022, the same comparison shows a drop of 14.15%.
+
+I also added a table to compare existing and VEFA prices in the same commune, a chart showing the number of sales each year and an option to download the tables as CSV files.
